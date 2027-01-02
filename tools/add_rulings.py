@@ -16,6 +16,10 @@ git('fetch','-q','--depth','1','origin','+refs/heads/main:refs/remotes/origin/ma
 W=lambda t:re.findall(r'[a-z0-9]+',t.lower()); NN=lambda s:[w for w in W(s) if w not in('v','vs','the','of','in','re','et','al','and','state','commonwealth','people','ex','parte','rel','matter','inc','co','llc','corp','no')]
 SSN=re.compile(r'(?<![\d-])(?!000|666|9)\d{3}-(?!00)\d{2}-(?!0000)\d{4}(?![\d-])'); PUBL=re.compile(r'©\s*\d{4}\s*(?:Thomson|West|Lexis)|KeyCite (?:Yellow|Red) Flag'); SEAL=re.compile(r'(?im)^\W*(?:filed )?under seal\W*$')
 HOLD=('ournevadajudges.com','Rutgers','FindLaw')
+# texts taken from a court's own website go out only where its terms leave room for it: CLEAR lists those courts (terms read on 2 January 2027)
+SITE=('court site','court docket','Michigan Courts','Delaware Courts','Montana Supreme Court docket','West Virginia Judiciary','Hawaii Judiciary','Louisiana Supreme Court','Nebraska Appellate','South Dakota court','Virginia court'); CLEAR=json.load(open('pub/clear.json')) # court -> its own web addresses
+REPUB=re.compile(r'findlaw|justia|leagle|casetext|vlex|anylaw|ott\.law|casemine|courtlistener',re.I); host=lambda u:(re.match(r'https?://([^/:]+)',u or '') or ['',''])[1].lower()
+DOB=re.compile(r'(?i)\b(?:D\.?O\.?B\.?|dates? of birth|birth ?date)\b[:\s,)(is]{0,12}(?:\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2},? \d{4})')
 def sh(w,k=6): return {hash(tuple(w[i:i+k])) for i in range(max(1,len(w)-k+1))} if w else set()
 # ---- what the repository holds since 2000
 dirs={c:RP[c]['dir'] for c in CS}; ls=[l.split('\t') for l in git('ls-tree','-r','main','decisions').splitlines()]; old={p:m.split()[2] for m,p in ls}
@@ -53,7 +57,7 @@ for l in open('pub/cites.tsv',encoding='utf8'):
 rows=collections.defaultdict(list)
 for c in CS:
     for l in gzip.open(f'y2k/final/{c}.jsonl.gz','rt',encoding='utf8'):
-        r=json.loads(l); k=r['case'] if r['case'] in I else r['id']
+        r=json.loads(l); k=r['case'] if r['case'] in I or r['case'].isdigit() else r['id']
         if k in I: rows[k].append(r)
 HD={'010combined':'Opinion','015unamimous':'Unanimous opinion','020lead':'Majority','025plurality':'Plurality','030concurrence':'Concurrence','035concurrenceinpart':'Concurrence in part','040dissent':'Dissent','050addendum':'Addendum','070rehearing':'Rehearing'}
 rk=json.load(open('pub/robots_ok.json')) if os.path.exists('pub/robots_ok.json') else []; rk=set(rk)
@@ -66,9 +70,14 @@ for i,a in I.items():
     if blk.get(i) or not i.isdigit() and (a[1],DN(a[3])) in bd: say(i,'hold: kept out of search engines at CourtListener'); continue
     if i.startswith('cap-'): say(i,'already public'); continue
     if a[7].startswith(HOLD) or any(h in a[7] for h in HOLD): say(i,'hold: private collection'); continue
+    if not i.isdigit(): # the address decides, not the label: no republisher's copy, and a court website only where its terms were read
+        hs={host(r['url']) for r in R}-{''}
+        if any(REPUB.search(h) for h in hs): say(i,"hold: a republisher's copy"); continue
+        if a[7].startswith(SITE+('Common Crawl',)) and (not any(h.endswith(tuple(CLEAR.get(a[1],['-']))) for h in hs) or any(not h.endswith(tuple(CLEAR[a[1]])) for h in hs)) and not (not hs and a[1] in CLEAR and not a[7].startswith('court site')): say(i,'hold: court website, terms not cleared'); continue
     if a[7].startswith('Common Crawl') and i not in rk: say(i,'hold: robots rules not known'); continue
     R.sort(key=lambda r:r['type']); txt='\n'.join(r['text'] for r in R)
     if SSN.search(txt): say(i,'hold: social security number'); continue
+    if DOB.search(txt): say(i,'hold: a date of birth'); continue
     if PUBL.search(txt) or SEAL.search(txt[:3000]): say(i,'hold: publisher notice or seal'); continue
     if txt.count('\ufffd')>20: say(i,'hold: damaged text'); continue
     w=W(txt); s=sh(w); hit=''
@@ -101,7 +110,7 @@ def commits():
         st=ST.get(R[0]['status'],None) if i.isdigit() else None
         fm=dict(court=court,docket=docket or None,decided=day,citations=C or None,precedential_status=st,precedential_note='as CourtListener records it' if st else None,source_url=url or None,court_url=next((r['url'] for r in R if r['url'].startswith('http') and r['url']!=url),None),source=SRC(i,a),cl_id=int(i) if i.isdigit() else None)
         L=['---']+[f'{k}: {json.dumps(v,ensure_ascii=False)}' for k,v in fm.items() if v not in(None,'',[])]+['---','',f'# {a[4].strip() or docket or ident}','']
-        for r in R: h=HD.get(r['type'],'Order' if a[6]=='order' else 'Opinion'); h='Order' if h=='Opinion' and a[6]=='order' else h; L+=[f"## {h}"+(f" ({r['author'].strip()})" if r['author'].strip() else ''),'',r['text'].replace('\r\n','\n').replace('\x00','').strip(),'']
+        for r in R: h=HD.get(r['type'],'Order' if a[6]=='order' else 'Opinion'); h='Order' if h=='Opinion' and a[6]=='order' else h; L+=[f"## {h}"+(f" ({r['author'].strip()})" if 0<len(r['author'].strip())<=80 and chr(10) not in r['author'].strip() else ''),'',r['text'].replace('\r\n','\n').replace('\x00','').strip(),'']
         body='\n'.join(L).encode('utf8'); ats=int(datetime.datetime.fromisoformat(day+'T17:00:00+00:00').timestamp()); lab=cite or docket or ident
         au=re.sub(r'[<>\n]','',f'{court} {lab}')[:200]; em=(slug(lab).lower()[:60].strip('-') or ident)+'@caselaw.invalid'; tr=['Kind: court',f'In-force: {day}',f'Decided: {day}',f'Court: {court}']+([f'Docket: {docket}'] if docket else [])+[f'Citation: {c}' for c in C[:6]]+([f'Source: {url}'] if url else [f'Source: {SRC(i,a)}'])
         msg=(re.sub(r'\s+',' ',f'{a[4].strip()}, {lab}')[:200]+'\n\n'+'\n'.join(re.sub(r'\s+',' ',x) for x in tr)+'\n').encode('utf8')
